@@ -11,12 +11,16 @@ flowchart LR
     NGX[nginx :80/:443<br/>reverse proxy + HTTPS]
     MOS
     NR[Node-RED 5<br/>API + historial]
+    BD[(MariaDB<br/>smartrack)]
+    PMA[phpMyAdmin]
     WEB[Dashboard]
     NGX -- "/" --> WEB
     NGX -- "/api/" --> NR
     NGX -- "/admin/" --> NR
     NGX -- "/mqtt (WebSocket)" --> MOS
     NR <-- "SmartRack/#" --> MOS
+    NR -- "INSERT lecturas / eventos" --> BD
+    NGX -- "/phpmyadmin/" --> PMA --> BD
   end
   DNS[(DuckDNS<br/>tu-dominio.duckdns.org)] -. "IP nueva en cada arranque" .- AWS
   PC[Navegador / celular] -- "https://tu-dominio" --> NGX
@@ -24,10 +28,11 @@ flowchart LR
 
 | Ruta | Qué es | Acceso |
 |---|---|---|
-| `https://DOMINIO/` | Dashboard del SmartRack | usuario/clave web (htpasswd) |
-| `https://DOMINIO/admin/` | Editor de Node-RED | `admin` + clave de Node-RED, o cada administrador con su usuario y la contraseña de administradores |
-| `DOMINIO:1883` | MQTT para el ESP32 | usuario/clave MQTT |
-| `wss://DOMINIO/mqtt` | MQTT por WebSocket (MQTT Explorer, MQTTX) | usuario/clave web |
+| `https://DOMINIO/` | Dashboard del SmartRack | administradores o `admin` + clave web |
+| `https://DOMINIO/admin/` | Editor de Node-RED | administradores o `admin` + clave de Node-RED |
+| `https://DOMINIO/phpmyadmin/` | Base de datos (MariaDB) | administradores (dos veces: nginx y MariaDB) |
+| `DOMINIO:1883` | MQTT para el ESP32 | cuenta del dispositivo (`esp32`) |
+| `wss://DOMINIO/mqtt` | MQTT por WebSocket (MQTT Explorer, MQTTX) | administradores o `admin` + clave web |
 | `https://DOMINIO/salud` | Comprobación rápida | libre |
 
 ---
@@ -162,6 +167,7 @@ sudo smartrack-simular      # simula el ESP32 (mismos tópicos) para probar sin 
 
 | Paso de la guía | En `instalar_smartrack.sh` |
 |---|---|
+| MariaDB, `mysql_secure_installation`, crear BD y usuarios, phpMyAdmin | Paso 5: lo mismo sin preguntas; phpMyAdmin del paquete de Ubuntu con PHP-FPM, sin abrir el 3306 |
 | Crear usuario, sudo, `PermitRootLogin no` | Paso 2: crea **todos** los de `USUARIOS_SO` con sudo y contraseña, copia la llave `labsuser.pem`, bloquea root (SSH y contraseña) |
 | Programas básicos, huso horario | Paso 1 (`tree wget nmap net-tools htop nano vim`…) |
 | ufw | Paso 3: 22, 80, 443, 1883 (Node-RED **no** se expone) + **fail2ban** para el SSH con contraseña |
@@ -171,10 +177,36 @@ sudo smartrack-simular      # simula el ESP32 (mismos tópicos) para probar sin 
 | nginx, `server_names_hash_bucket_size 64`, htpasswd, `/ui` y `/admin` | Pasos 7-8: `/` = dashboard con login, `/admin/` = editor |
 | Let's Encrypt | Paso 10: `certbot --nginx --redirect`. Sin `--staple-ocsp` (Let's Encrypt apagó OCSP en 2025) |
 
-No se instalan Django, PHP, MariaDB, phpMyAdmin ni Docker porque el SmartRack no los usa; si los
-necesitas, agrégalos al final del script siguiendo la guía.
+No se instalan Django ni Docker porque el SmartRack no los usa.
 
 ---
+
+## Usuarios: los mismos en todos los servicios
+
+Los administradores de `USUARIOS_SO` (`frodriguez fpuma fzeballos atalavera`) usan **la misma
+contraseña** (`CLAVE_USUARIOS_SO`) en SSH/sudo, dashboard, editor Node-RED, MQTT y MariaDB/phpMyAdmin.
+El ESP32 tiene su propia cuenta MQTT (`MQTT_USUARIO`, por defecto `esp32`): así una persona puede
+cambiar su clave sin desconectar el rack. Si `MQTT_USUARIO` coincide con un administrador, en MQTT
+ese usuario conserva la clave del ESP32.
+
+Cuentas de servicio internas (claves al azar, nadie las usa a mano): `nodered` en Mosquitto y en
+MariaDB (solo `SELECT, INSERT`).
+
+## Base de datos (MariaDB)
+
+Node-RED guarda todo lo que publica el ESP32 en la base `smartrack` (ver `basedatos/smartrack.sql`):
+
+| Tabla / vista | Qué guarda |
+|---|---|
+| `lecturas` | Una fila cada 10 s (o al instante si cambia la puerta o la alarma): temperatura, humedad, puerta, alarma, LEDs, buzzer, botón |
+| `eventos` | Puerta abierta/cerrada, alarma activada/silenciada, ESP32 conectado/desconectado, botón, sensor |
+| `resumen_por_hora` (vista) | Promedio, mínimo y máximo de temperatura y humedad por hora |
+
+Se consulta en `https://DOMINIO/phpmyadmin/` o por SSH:
+```bash
+sudo mariadb smartrack -e "SELECT * FROM lecturas ORDER BY id DESC LIMIT 10;"
+```
+MariaDB solo escucha en `127.0.0.1`: el puerto 3306 **no** se abre a internet.
 
 ## Detalles importantes
 
@@ -196,8 +228,9 @@ archivos están en `/var/lib/nodered/.node-red`.
 Quedan en `/etc/smartrack/config.env` (solo root). Recuerda que los datos de usuario de una
 instancia EC2 son visibles para quien tenga acceso a tu cuenta de AWS.
 
-**Datos.** Node-RED guarda 24 h de historial (un punto cada 10 s) y los últimos 300 eventos en
-disco. Si el laboratorio borra la VM, el historial se pierde: descarga el CSV antes de cerrar.
+**Datos.** El dashboard muestra 24 h de historial; la base de datos MariaDB guarda todo sin límite.
+Si el laboratorio borra la VM, también se borra la base: antes de cerrar, exporta desde
+phpMyAdmin (pestaña **Exportar**) o descarga el CSV del dashboard.
 
 **Volver a ejecutar el instalador** es seguro: conserva las claves generadas y tus flujos de Node-RED
 (salvo que pongas `ACTUALIZAR_FLOWS="si"`).

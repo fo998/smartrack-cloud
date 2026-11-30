@@ -37,6 +37,7 @@ __USUARIOS_EDITOR__
     functionExternalModules: false,
     exportGlobalContextKeys: false,
     diagnostics: { enabled: false, ui: false },
+    telemetry: { enabled: false },          // sin aviso de "Enable Update Notifications"
     runtimeState: { enabled: false, ui: false },
 
     logging: {

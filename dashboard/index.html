@@ -343,6 +343,7 @@ td.der, th.der { text-align: right; }
         <dt>Último mensaje</dt><dd id="dUltimo" class="num">–</dd>
         <dt>Node-RED ↔ Mosquitto</dt><dd id="dBroker">–</dd>
         <dt>Último silenciado por</dt><dd id="dSilencio">–</dd>
+        <dt>Base de datos (MariaDB)</dt><dd id="dBd">–</dd>
       </dl>
     </article>
     <article class="card ancho">
@@ -357,6 +358,7 @@ td.der, th.der { text-align: right; }
     <span>Editor Node-RED: <a href="admin/">/admin/</a></span>
     <span>MQTT: <code id="pieMqtt"></code></span>
     <span>WebSocket: <code id="pieWs"></code></span>
+    <span>Base de datos: <a href="phpmyadmin/">/phpmyadmin/</a></span>
     <span>API: <a href="api/estado">/api/estado</a></span>
   </footer>
 </div>
@@ -487,7 +489,8 @@ function crearApiDemo() {
         datos: { dhtValido: true, temperatura: s.temp, humedad: s.hum, puerta: s.puerta, temperaturaAlta: alta,
                  alarma: s.alarma, ledRojo: alta, ledVerde: !alta, buzzer: s.alarma, botonFisico: 'LIBRE' },
         alarma: { estado: s.alarma ? 'ACTIVA' : 'APAGADA', ultimoSilenciadoPor: s.silenciadoPor },
-        lcd: [l1, l2]
+        lcd: [l1, l2],
+        bd: { motor: 'MariaDB', conectada: true, ultimoGuardado: hist[hist.length - 1][0], guardadosSesion: hist.length, error: null }
       });
     },
     historial(h) {
@@ -907,6 +910,11 @@ function pintarEstado() {
   ponerTexto($('dUltimo'), ultimo ? horaSeg(ultimo) + ' (' + hace(edad) + ')' : '–');
   if (e.servidor && e.servidor.mqttConectado) conIcono($('dBroker'), 'bueno', 'Conectado'); else conIcono($('dBroker'), 'critico', 'Desconectado');
   ponerTexto($('dSilencio'), silenciadaPor ? nombreOrigen(silenciadaPor) : '–');
+  const bd = e.bd || {};
+  if (!e.bd) conIcono($('dBd'), 'neutro', 'Sin información');
+  else if (bd.conectada && !bd.error) conIcono($('dBd'), 'bueno', bd.ultimoGuardado ? 'Guardando · ' + horaSeg(bd.ultimoGuardado) : 'Conectada');
+  else if (bd.conectada) conIcono($('dBd'), 'aviso', 'Error al guardar');
+  else conIcono($('dBd'), 'critico', 'Desconectada');
 }
 
 /* ---------- historial ---------- */

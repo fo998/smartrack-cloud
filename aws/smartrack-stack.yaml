@@ -7,13 +7,13 @@ Description: >-
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
-      - Label: { default: '1. Código del proyecto (repositorio GitHub)' }
+      - Label: { default: '1. Codigo del proyecto (repositorio GitHub)' }
         Parameters: [RepoGit, RamaGit]
       - Label: { default: '2. Dominio y HTTPS' }
         Parameters: [Dominio, DuckDnsToken, EmailCertbot, CertbotPrueba]
-      - Label: { default: '3. Usuarios y contraseñas' }
+      - Label: { default: '3. Usuarios y contrasenas' }
         Parameters: [UsuariosLinux, ClaveLinux, MqttUsuario, MqttClave, WebUsuario, WebClave, NodeRedUsuario, NodeRedClave]
-      - Label: { default: '4. Máquina virtual' }
+      - Label: { default: '4. Maquina virtual' }
         Parameters: [TipoInstancia, ParLlaves, CidrSSH, ImagenUbuntu]
     ParameterLabels:
       RepoGit: { default: 'URL del repositorio (.git)' }
@@ -21,9 +21,9 @@ Metadata:
       Dominio: { default: 'Dominio (ej. smartrack-g1.duckdns.org)' }
       DuckDnsToken: { default: 'Token de DuckDNS' }
       EmailCertbot: { default: 'Correo para Let''s Encrypt' }
-      CertbotPrueba: { default: '¿Certificado de prueba (staging)?' }
+      CertbotPrueba: { default: 'Certificado de prueba (staging)?' }
       UsuariosLinux: { default: 'Administradores Linux (sudo)' }
-      ClaveLinux: { default: 'Contraseña de los administradores' }
+      ClaveLinux: { default: 'Contrasena de los administradores' }
       MqttUsuario: { default: 'Usuario MQTT del ESP32' }
       MqttClave: { default: 'Clave MQTT del ESP32' }
       WebUsuario: { default: 'Usuario del dashboard' }
@@ -32,7 +32,7 @@ Metadata:
       NodeRedClave: { default: 'Clave del editor Node-RED' }
       TipoInstancia: { default: 'Tipo de instancia' }
       ParLlaves: { default: 'Par de llaves SSH' }
-      CidrSSH: { default: 'Desde dónde se permite SSH' }
+      CidrSSH: { default: 'Desde donde se permite SSH' }
       ImagenUbuntu: { default: 'Imagen (no cambiar)' }
 
 Parameters:
@@ -41,7 +41,7 @@ Parameters:
     Default: 'https://github.com/TU_USUARIO/smartrack-cloud.git'
     AllowedPattern: '^$|^https://\S+$'
     Description: >-
-      Repositorio PÚBLICO con esta carpeta (sin config.env). Vacío = solo crea la red y la VM;
+      Repositorio PUBLICO con esta carpeta (sin config.env). Vacio = solo crea la red y la VM;
       luego copias la carpeta por SSH y ejecutas el instalador a mano.
   RamaGit:
     Type: String
@@ -51,7 +51,7 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$'
-    Description: Vacío = sin dominio ni HTTPS (se entra por la IP pública).
+    Description: Vacio = sin dominio ni HTTPS (se entra por la IP publica).
   DuckDnsToken:
     Type: String
     Default: ''
@@ -66,7 +66,7 @@ Parameters:
     Type: String
     Default: 'no'
     AllowedValues: ['no', 'si']
-    Description: '"si" no gasta el límite de 5 certificados por semana, pero el navegador lo marca como no seguro.'
+    Description: '"si" no gasta el limite de 5 certificados por semana, pero el navegador lo marca como no seguro.'
   UsuariosLinux:
     Type: String
     Default: frodriguez fpuma fzeballos atalavera
@@ -77,19 +77,19 @@ Parameters:
     NoEcho: true
     Default: ''
     AllowedPattern: '^$|^[A-Za-z0-9_.@#%+=:,-]{6,64}$'
-    ConstraintDescription: '6 a 64 caracteres: letras, números y _ . @ # % + = : , -'
-    Description: Para SSH y sudo de todos. Vacía = solo se entra con la llave .pem.
+    ConstraintDescription: '6 a 64 caracteres: letras, numeros y _ . @ # % + = : , -'
+    Description: La misma para SSH/sudo, dashboard, Node-RED, MQTT y MariaDB/phpMyAdmin. Vacia = solo llave .pem.
   MqttUsuario:
     Type: String
-    Default: fzeballos
+    Default: esp32
     AllowedPattern: '^[A-Za-z0-9_.-]{1,64}$'
-    Description: Debe coincidir con MQTT_USER del código del ESP32.
+    Description: Cuenta del dispositivo. Debe coincidir con MQTT_USER del codigo del ESP32 (usa un nombre distinto a los administradores).
   MqttClave:
     Type: String
     NoEcho: true
     AllowedPattern: '^[A-Za-z0-9_.@#%+=:,-]{6,64}$'
-    ConstraintDescription: '6 a 64 caracteres: letras, números y _ . @ # % + = : , -'
-    Description: Debe coincidir con MQTT_PASSWORD del código del ESP32.
+    ConstraintDescription: '6 a 64 caracteres: letras, numeros y _ . @ # % + = : , -'
+    Description: Debe coincidir con MQTT_PASSWORD del codigo del ESP32.
   WebUsuario:
     Type: String
     Default: admin
@@ -98,7 +98,7 @@ Parameters:
     Type: String
     NoEcho: true
     AllowedPattern: '^[A-Za-z0-9_.@#%+=:,-]{6,64}$'
-    ConstraintDescription: '6 a 64 caracteres: letras, números y _ . @ # % + = : , -'
+    ConstraintDescription: '6 a 64 caracteres: letras, numeros y _ . @ # % + = : , -'
   NodeRedUsuario:
     Type: String
     Default: admin
@@ -107,21 +107,21 @@ Parameters:
     Type: String
     NoEcho: true
     AllowedPattern: '^[A-Za-z0-9_.@#%+=:,-]{6,64}$'
-    ConstraintDescription: '6 a 64 caracteres: letras, números y _ . @ # % + = : , -'
+    ConstraintDescription: '6 a 64 caracteres: letras, numeros y _ . @ # % + = : , -'
   TipoInstancia:
     Type: String
     Default: t3.small
     AllowedValues: [t3.micro, t3.small, t3.medium, t2.micro, t2.small, t2.medium]
-    Description: t3.small (2 GB RAM) instala más rápido; t3.micro también funciona.
+    Description: t3.small (2 GB RAM) instala mas rapido; t3.micro tambien funciona.
   ParLlaves:
     Type: String
     Default: vockey
-    Description: En AWS Academy existe "vockey" (labsuser.pem). Vacío = sin llave (usa EC2 Instance Connect).
+    Description: En AWS Academy existe "vockey" (labsuser.pem). Vacio = sin llave (usa EC2 Instance Connect).
   CidrSSH:
     Type: String
     Default: 0.0.0.0/0
     AllowedPattern: '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$'
-    Description: 0.0.0.0/0 permite EC2 Instance Connect desde la consola. Para más seguridad pon tu IP/32.
+    Description: 0.0.0.0/0 permite EC2 Instance Connect desde la consola. Para mas seguridad pon tu IP/32.
   ImagenUbuntu:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
@@ -187,7 +187,7 @@ Resources:
       VpcId: !Ref Vpc
       SecurityGroupIngress:
         - { IpProtocol: tcp, FromPort: 22,   ToPort: 22,   CidrIp: !Ref CidrSSH,  Description: SSH }
-        - { IpProtocol: tcp, FromPort: 80,   ToPort: 80,   CidrIp: 0.0.0.0/0,     Description: HTTP (Let's Encrypt y redireccion) }
+        - { IpProtocol: tcp, FromPort: 80,   ToPort: 80,   CidrIp: 0.0.0.0/0,     Description: HTTP (Lets Encrypt y redireccion) }
         - { IpProtocol: tcp, FromPort: 443,  ToPort: 443,  CidrIp: 0.0.0.0/0,     Description: HTTPS dashboard y Node-RED }
         - { IpProtocol: tcp, FromPort: 1883, ToPort: 1883, CidrIp: 0.0.0.0/0,     Description: MQTT del ESP32 }
       Tags: [{ Key: Name, Value: smartrack-sg }]
@@ -253,10 +253,10 @@ Resources:
 
 Outputs:
   IpPublica:
-    Description: IP pública del servidor (cambia si apagas y prendes la instancia)
+    Description: IP publica del servidor (cambia si apagas y prendes la instancia)
     Value: !GetAtt Servidor.PublicIp
   Dashboard:
-    Description: Dashboard del SmartRack (listo cuando termine la instalación, ~6-10 min)
+    Description: Dashboard del SmartRack (listo cuando termine la instalacion, ~6-10 min)
     Value: !If [TieneDominio, !Sub 'https://${Dominio}/', !Sub 'http://${Servidor.PublicIp}/']
   EditorNodeRed:
     Description: Editor de Node-RED
@@ -265,8 +265,8 @@ Outputs:
     Description: Valor de MQTT_HOST en el ESP32 (puerto 1883)
     Value: !If [TieneDominio, !Ref Dominio, !GetAtt Servidor.PublicIp]
   ComandoSSH:
-    Description: Entra con tu usuario y la contraseña de administradores (o con la llave labsuser.pem)
+    Description: Entra con tu usuario y la contrasena de administradores (o con la llave labsuser.pem)
     Value: !Sub 'ssh TU_USUARIO@${Servidor.PublicIp}'
   VerProgreso:
-    Description: Para ver la instalación en vivo (dentro del servidor)
+    Description: Para ver la instalacion en vivo (dentro del servidor)
     Value: 'sudo tail -f /var/log/smartrack-instalacion.log'

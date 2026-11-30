@@ -74,8 +74,8 @@
         "type": "function",
         "z": "5a17c0de0000a001",
         "name": "Procesar mensaje",
-        "func": "// Recibe TODOS los mensajes SmartRack/# del ESP32.\n//  - guarda el último valor de cada tópico (flow.estado, en memoria)\n//  - arma el historial de temperatura/humedad (flow.historial, en disco)\n//  - registra eventos: puerta, alarma, conexión, botón (flow.eventos, en disco)\nconst INTERVALO_MS = 10 * 1000;   // un punto de historial cada 10 s\nconst MAX_PUNTOS   = 8640;        // 24 h a 10 s\nconst MAX_EVENTOS  = 300;\n\nconst ahora    = Date.now();\nconst topico   = msg.topic;\nconst valor    = String(msg.payload).trim();\nconst retenido = msg.retain === true;   // retenido = valor viejo guardado en el broker\n\nconst estado = flow.get('estado') || { topicos: {}, datos: null, datosTs: null, ultimoMensaje: null };\nconst previo = estado.topicos[topico] ? estado.topicos[topico].valor : undefined;\nestado.topicos[topico] = { valor: valor, ts: ahora, retenido: retenido };\nif (!retenido) estado.ultimoMensaje = ahora;\n\nfunction evento(tipo, texto, nivel) {\n    const eventos = flow.get('eventos', 'disco') || [];\n    eventos.push({ t: ahora, tipo: tipo, texto: texto, nivel: nivel || 'info' });\n    if (eventos.length > MAX_EVENTOS) eventos.splice(0, eventos.length - MAX_EVENTOS);\n    flow.set('eventos', eventos, 'disco');\n}\n\n// ---- JSON completo del ESP32 -> estado + historial\nif (topico === 'SmartRack/Sensores/JSON') {\n    let d = null;\n    try { d = JSON.parse(valor); } catch (e) { node.warn('JSON inválido: ' + valor); }\n    if (d && typeof d === 'object') {\n        estado.datos = d;\n        estado.datosTs = ahora;\n        if (!retenido && d.dhtValido === true && typeof d.temperatura === 'number') {\n            const hist = flow.get('historial', 'disco') || [];\n            const ult = hist.length ? hist[hist.length - 1] : null;\n            const a = d.alarma ? 1 : 0;\n            const p = d.puerta === 'ABIERTA' ? 1 : 0;\n            if (!ult || ahora - ult[0] >= INTERVALO_MS || ult[3] !== a || ult[4] !== p) {\n                const hum = typeof d.humedad === 'number' ? d.humedad : null;\n                hist.push([ahora, d.temperatura, hum, a, p]);\n                const limite = ahora - 24 * 3600 * 1000;\n                let quitar = 0;\n                while (quitar < hist.length && hist[quitar][0] < limite) quitar++;\n                if (hist.length - quitar > MAX_PUNTOS) quitar = hist.length - MAX_PUNTOS;\n                if (quitar > 0) hist.splice(0, quitar);\n                flow.set('historial', hist, 'disco');\n            }\n        }\n    }\n}\n\n// ---- Eventos (solo mensajes en vivo y cuando el valor cambia;\n//      la primera vez que llega un tópico no es un \"cambio\", salvo la conexión)\nconst ORIGEN = { BOTON_FISICO: 'el botón físico', MQTT: 'MQTT / dashboard' };\nif (!retenido) {\n    const cambio = previo !== valor && (previo !== undefined || topico === 'SmartRack/Estado/Conexion');\n    if (cambio) {\n        switch (topico) {\n            case 'SmartRack/Sensores/Puerta':\n                if (valor === 'ABIERTA') evento('puerta', 'Puerta abierta', 'aviso');\n                else evento('puerta', 'Puerta cerrada', 'ok');\n                break;\n            case 'SmartRack/Alarmas/Estado':\n                if (valor === 'ACTIVA') evento('alarma', 'Alarma activada: temperatura alta', 'critico');\n                else evento('alarma', 'Alarma apagada', 'ok');\n                break;\n            case 'SmartRack/Estado/Conexion':\n                if (valor === 'CONECTADO') evento('conexion', 'ESP32 conectado al broker', 'ok');\n                else evento('conexion', 'ESP32 desconectado', 'critico');\n                break;\n            case 'SmartRack/Sensores/DHT11/Estado':\n                if (valor === 'OK') evento('sensor', 'Sensor DHT11 leyendo de nuevo', 'ok');\n                else evento('sensor', 'Sensor DHT11 sin lectura', 'aviso');\n                break;\n        }\n    }\n    if (topico === 'SmartRack/Alarmas/UltimoSilenciadoPor') {\n        evento('alarma', 'Alarma silenciada desde ' + (ORIGEN[valor] || valor), 'info');\n    }\n    if (topico === 'SmartRack/Eventos/BotonFisico') {\n        evento('boton', 'Botón físico presionado', 'info');\n    }\n}\n\nflow.set('estado', estado);\nreturn null;\n",
-        "outputs": 1,
+        "func": "// Recibe TODOS los mensajes SmartRack/# del ESP32.\n//  - guarda el último valor de cada tópico (flow.estado, en memoria)\n//  - arma el historial de temperatura/humedad (flow.historial, en disco)\n//  - registra eventos: puerta, alarma, conexión, botón (flow.eventos, en disco)\n//  - salida 1: INSERT en la tabla \"lecturas\" de MariaDB (cada 10 s o si cambia puerta/alarma)\n//  - salida 2: INSERT en la tabla \"eventos\" de MariaDB\nconst INTERVALO_MS = 10 * 1000;   // un punto de historial cada 10 s\nconst MAX_PUNTOS   = 8640;        // 24 h a 10 s\nconst MAX_EVENTOS  = 300;\n\nconst ahora    = Date.now();\nconst topico   = msg.topic;\nconst valor    = String(msg.payload).trim();\nconst retenido = msg.retain === true;   // retenido = valor viejo guardado en el broker\n\nconst estado = flow.get('estado') || { topicos: {}, datos: null, datosTs: null, ultimoMensaje: null };\nconst previo = estado.topicos[topico] ? estado.topicos[topico].valor : undefined;\nestado.topicos[topico] = { valor: valor, ts: ahora, retenido: retenido };\nif (!retenido) estado.ultimoMensaje = ahora;\n\nlet sqlLectura = null;             // mensaje para la tabla lecturas\nconst sqlEventos = [];             // mensajes para la tabla eventos\n\nfunction evento(tipo, texto, nivel) {\n    const eventos = flow.get('eventos', 'disco') || [];\n    eventos.push({ t: ahora, tipo: tipo, texto: texto, nivel: nivel || 'info' });\n    if (eventos.length > MAX_EVENTOS) eventos.splice(0, eventos.length - MAX_EVENTOS);\n    flow.set('eventos', eventos, 'disco');\n    sqlEventos.push({\n        topic: 'INSERT INTO eventos (fecha, tipo, nivel, descripcion) VALUES (NOW(3), ?, ?, ?)',\n        payload: [tipo, nivel || 'info', texto.slice(0, 200)]\n    });\n}\n\n// ---- JSON completo del ESP32 -> estado + historial\nif (topico === 'SmartRack/Sensores/JSON') {\n    let d = null;\n    try { d = JSON.parse(valor); } catch (e) { node.warn('JSON inválido: ' + valor); }\n    if (d && typeof d === 'object') {\n        estado.datos = d;\n        estado.datosTs = ahora;\n        // ---- Base de datos: una fila cada 10 s, o antes si cambia la puerta o la alarma\n        if (!retenido) {\n            const bdUlt = flow.get('bdUltimaLectura') || { t: 0 };\n            const aBd = d.alarma ? 1 : 0;\n            const pBd = d.puerta === 'ABIERTA' ? 'ABIERTA' : 'CERRADA';\n            if (ahora - bdUlt.t >= INTERVALO_MS || bdUlt.a !== aBd || bdUlt.p !== pBd) {\n                const num = (x) => (typeof x === 'number' && isFinite(x)) ? x : null;\n                const b = (x) => x ? 1 : 0;\n                sqlLectura = {\n                    topic: 'INSERT INTO lecturas (fecha, temperatura, humedad, dht_valido, puerta, ' +\n                           'temperatura_alta, alarma, led_rojo, led_verde, buzzer, boton) ' +\n                           'VALUES (NOW(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',\n                    payload: [d.dhtValido ? num(d.temperatura) : null, d.dhtValido ? num(d.humedad) : null,\n                              b(d.dhtValido), pBd, b(d.temperaturaAlta), aBd, b(d.ledRojo), b(d.ledVerde),\n                              b(d.buzzer), d.botonFisico === 'PRESIONADO' ? 'PRESIONADO' : 'LIBRE']\n                };\n                flow.set('bdUltimaLectura', { t: ahora, a: aBd, p: pBd });\n            }\n        }\n        if (!retenido && d.dhtValido === true && typeof d.temperatura === 'number') {\n            const hist = flow.get('historial', 'disco') || [];\n            const ult = hist.length ? hist[hist.length - 1] : null;\n            const a = d.alarma ? 1 : 0;\n            const p = d.puerta === 'ABIERTA' ? 1 : 0;\n            if (!ult || ahora - ult[0] >= INTERVALO_MS || ult[3] !== a || ult[4] !== p) {\n                const hum = typeof d.humedad === 'number' ? d.humedad : null;\n                hist.push([ahora, d.temperatura, hum, a, p]);\n                const limite = ahora - 24 * 3600 * 1000;\n                let quitar = 0;\n                while (quitar < hist.length && hist[quitar][0] < limite) quitar++;\n                if (hist.length - quitar > MAX_PUNTOS) quitar = hist.length - MAX_PUNTOS;\n                if (quitar > 0) hist.splice(0, quitar);\n                flow.set('historial', hist, 'disco');\n            }\n        }\n    }\n}\n\n// ---- Eventos (solo mensajes en vivo y cuando el valor cambia;\n//      la primera vez que llega un tópico no es un \"cambio\", salvo la conexión)\nconst ORIGEN = { BOTON_FISICO: 'el botón físico', MQTT: 'MQTT / dashboard' };\nif (!retenido) {\n    const cambio = previo !== valor && (previo !== undefined || topico === 'SmartRack/Estado/Conexion');\n    if (cambio) {\n        switch (topico) {\n            case 'SmartRack/Sensores/Puerta':\n                if (valor === 'ABIERTA') evento('puerta', 'Puerta abierta', 'aviso');\n                else evento('puerta', 'Puerta cerrada', 'ok');\n                break;\n            case 'SmartRack/Alarmas/Estado':\n                if (valor === 'ACTIVA') evento('alarma', 'Alarma activada: temperatura alta', 'critico');\n                else evento('alarma', 'Alarma apagada', 'ok');\n                break;\n            case 'SmartRack/Estado/Conexion':\n                if (valor === 'CONECTADO') evento('conexion', 'ESP32 conectado al broker', 'ok');\n                else evento('conexion', 'ESP32 desconectado', 'critico');\n                break;\n            case 'SmartRack/Sensores/DHT11/Estado':\n                if (valor === 'OK') evento('sensor', 'Sensor DHT11 leyendo de nuevo', 'ok');\n                else evento('sensor', 'Sensor DHT11 sin lectura', 'aviso');\n                break;\n        }\n    }\n    if (topico === 'SmartRack/Alarmas/UltimoSilenciadoPor') {\n        evento('alarma', 'Alarma silenciada desde ' + (ORIGEN[valor] || valor), 'info');\n    }\n    if (topico === 'SmartRack/Eventos/BotonFisico') {\n        evento('boton', 'Botón físico presionado', 'info');\n    }\n}\n\nflow.set('estado', estado);\nreturn [sqlLectura, sqlEventos.length ? sqlEventos : null];\n",
+        "outputs": 2,
         "timeout": 0,
         "noerr": 0,
         "initialize": "",
@@ -84,7 +84,12 @@
         "x": 380,
         "y": 120,
         "wires": [
-            []
+            [
+                "5a17c0de0000001e"
+            ],
+            [
+                "5a17c0de0000001e"
+            ]
         ]
     },
     {
@@ -170,7 +175,7 @@
         "type": "function",
         "z": "5a17c0de0000a001",
         "name": "Estado actual",
-        "func": "// GET /api/estado  ->  último estado conocido del rack\nconst est = flow.get('estado') || { topicos: {} };\nconst ahora = Date.now();\nconst v = (t) => est.topicos[t] ? est.topicos[t].valor : null;\nconst SIN_DATOS_MS = 15000;   // el ESP32 publica cada 2 s\nconst conexion = v('SmartRack/Estado/Conexion');\nconst recibiendo = !!est.ultimoMensaje && (ahora - est.ultimoMensaje) < SIN_DATOS_MS;\n\nmsg.payload = {\n    servidor: { ts: ahora, mqttConectado: flow.get('mqttConectado') === true },\n    esp32: {\n        conexion: conexion,\n        ip: v('SmartRack/Estado/IP'),\n        enLinea: conexion === 'CONECTADO' && recibiendo,\n        ultimoMensaje: est.ultimoMensaje || null\n    },\n    datos: est.datos || null,\n    datosTs: est.datosTs || null,\n    alarma: {\n        estado: v('SmartRack/Alarmas/Estado'),\n        ultimoSilenciadoPor: v('SmartRack/Alarmas/UltimoSilenciadoPor')\n    },\n    lcd: [v('SmartRack/Pantalla/Linea1'), v('SmartRack/Pantalla/Linea2')],\n    topicos: est.topicos\n};\nmsg.headers = { 'Cache-Control': 'no-store' };\nreturn msg;\n",
+        "func": "// GET /api/estado  ->  último estado conocido del rack\nconst est = flow.get('estado') || { topicos: {} };\nconst ahora = Date.now();\nconst v = (t) => est.topicos[t] ? est.topicos[t].valor : null;\nconst SIN_DATOS_MS = 15000;   // el ESP32 publica cada 2 s\nconst conexion = v('SmartRack/Estado/Conexion');\nconst recibiendo = !!est.ultimoMensaje && (ahora - est.ultimoMensaje) < SIN_DATOS_MS;\n\nmsg.payload = {\n    servidor: { ts: ahora, mqttConectado: flow.get('mqttConectado') === true },\n    esp32: {\n        conexion: conexion,\n        ip: v('SmartRack/Estado/IP'),\n        enLinea: conexion === 'CONECTADO' && recibiendo,\n        ultimoMensaje: est.ultimoMensaje || null\n    },\n    datos: est.datos || null,\n    datosTs: est.datosTs || null,\n    alarma: {\n        estado: v('SmartRack/Alarmas/Estado'),\n        ultimoSilenciadoPor: v('SmartRack/Alarmas/UltimoSilenciadoPor')\n    },\n    lcd: [v('SmartRack/Pantalla/Linea1'), v('SmartRack/Pantalla/Linea2')],\n    bd: {\n        motor: 'MariaDB',\n        conectada: flow.get('bdConectada') === true,\n        ultimoGuardado: flow.get('bdUltimoGuardado') || null,\n        guardadosSesion: flow.get('bdGuardados') || 0,\n        error: flow.get('bdError') || null\n    },\n    topicos: est.topicos\n};\nmsg.headers = { 'Cache-Control': 'no-store' };\nreturn msg;\n",
         "outputs": 1,
         "timeout": 0,
         "noerr": 0,
@@ -372,8 +377,8 @@
         "type": "function",
         "z": "5a17c0de0000a001",
         "name": "Orden APAGAR",
-        "func": "// POST /api/alarma/apagar  ->  publica APAGAR en SmartRack/Control/Alarma\n// La cabecera X-SmartRack evita que otra página web dispare la orden (CSRF).\nif (msg.req.headers['x-smartrack'] !== '1') {\n    msg.statusCode = 403;\n    msg.payload = { ok: false, error: 'Falta la cabecera X-SmartRack' };\n    return [null, msg];\n}\nconst usuario = msg.req.headers['x-usuario'] || 'dashboard';\nconst eventos = flow.get('eventos', 'disco') || [];\neventos.push({ t: Date.now(), tipo: 'alarma', texto: 'Orden APAGAR enviada desde el dashboard (' + usuario + ')', nivel: 'info' });\nif (eventos.length > 300) eventos.splice(0, eventos.length - 300);\nflow.set('eventos', eventos, 'disco');\n\nconst orden = { payload: 'APAGAR' };\nmsg.payload = { ok: true, enviado: 'APAGAR', mqttConectado: flow.get('mqttConectado') === true };\nmsg.headers = { 'Cache-Control': 'no-store' };\nreturn [orden, msg];\n",
-        "outputs": 2,
+        "func": "// POST /api/alarma/apagar  ->  publica APAGAR en SmartRack/Control/Alarma\n// La cabecera X-SmartRack evita que otra página web dispare la orden (CSRF).\nif (msg.req.headers['x-smartrack'] !== '1') {\n    msg.statusCode = 403;\n    msg.payload = { ok: false, error: 'Falta la cabecera X-SmartRack' };\n    return [null, msg, null];\n}\nconst usuario = msg.req.headers['x-usuario'] || 'dashboard';\nconst texto = 'Orden APAGAR enviada desde el dashboard (' + usuario + ')';\nconst eventos = flow.get('eventos', 'disco') || [];\neventos.push({ t: Date.now(), tipo: 'alarma', texto: texto, nivel: 'info' });\nif (eventos.length > 300) eventos.splice(0, eventos.length - 300);\nflow.set('eventos', eventos, 'disco');\n\nconst orden = { payload: 'APAGAR' };\nmsg.payload = { ok: true, enviado: 'APAGAR', mqttConectado: flow.get('mqttConectado') === true };\nmsg.headers = { 'Cache-Control': 'no-store' };\nconst sql = { topic: 'INSERT INTO eventos (fecha, tipo, nivel, descripcion) VALUES (NOW(3), ?, ?, ?)',\n              payload: ['alarma', 'info', texto.slice(0, 200)] };\nreturn [orden, msg, sql];\n",
+        "outputs": 3,
         "timeout": 0,
         "noerr": 0,
         "initialize": "",
@@ -387,6 +392,9 @@
             ],
             [
                 "5a17c0de00000018"
+            ],
+            [
+                "5a17c0de0000001e"
             ]
         ]
     },
@@ -418,5 +426,126 @@
         "x": 590,
         "y": 720,
         "wires": []
+    },
+    {
+        "id": "5a17c0de00000019",
+        "type": "comment",
+        "z": "5a17c0de0000a001",
+        "name": "4) Base de datos MariaDB (smartrack)",
+        "info": "Tablas `lecturas` (una fila cada 10 s o al cambiar puerta/alarma) y `eventos`. Se consultan con phpMyAdmin en https://DOMINIO/phpmyadmin/",
+        "x": 210,
+        "y": 800,
+        "wires": []
+    },
+    {
+        "id": "5a17c0de0000001e",
+        "type": "mysql",
+        "z": "5a17c0de0000a001",
+        "mydb": "5a17c0de00000002",
+        "name": "Guardar en MariaDB",
+        "x": 700,
+        "y": 160,
+        "wires": [
+            [
+                "5a17c0de0000001f"
+            ]
+        ]
+    },
+    {
+        "id": "5a17c0de0000001f",
+        "type": "function",
+        "z": "5a17c0de0000a001",
+        "name": "Registro de guardado",
+        "func": "// Cada INSERT que termina bien llega aquí: se cuenta y se guarda la hora\nflow.set('bdUltimoGuardado', Date.now());\nflow.set('bdGuardados', (flow.get('bdGuardados') || 0) + 1);\nflow.set('bdError', null);\nreturn null;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 930,
+        "y": 160,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "5a17c0de00000020",
+        "type": "status",
+        "z": "5a17c0de0000a001",
+        "name": "Estado de MariaDB",
+        "scope": [
+            "5a17c0de0000001e"
+        ],
+        "x": 170,
+        "y": 860,
+        "wires": [
+            [
+                "5a17c0de00000021"
+            ]
+        ]
+    },
+    {
+        "id": "5a17c0de00000021",
+        "type": "function",
+        "z": "5a17c0de0000a001",
+        "name": "Guardar estado BD",
+        "func": "// Guarda si Node-RED está conectado a MariaDB (lo muestra el dashboard)\nflow.set('bdConectada', msg.status && msg.status.fill === 'green');\nreturn null;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 390,
+        "y": 860,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "5a17c0de00000022",
+        "type": "catch",
+        "z": "5a17c0de0000a001",
+        "name": "Errores de MariaDB",
+        "scope": [
+            "5a17c0de0000001e"
+        ],
+        "uncaught": false,
+        "x": 170,
+        "y": 910,
+        "wires": [
+            [
+                "5a17c0de00000023"
+            ]
+        ]
+    },
+    {
+        "id": "5a17c0de00000023",
+        "type": "function",
+        "z": "5a17c0de0000a001",
+        "name": "Guardar error BD",
+        "func": "// Si un INSERT falla (base caída, tabla inexistente...) se guarda el error\nflow.set('bdError', (msg.error && msg.error.message) || 'Error desconocido');\nnode.warn('MariaDB: ' + flow.get('bdError'));\nreturn null;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 390,
+        "y": 910,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "5a17c0de00000002",
+        "type": "MySQLdatabase",
+        "name": "MariaDB smartrack",
+        "host": "127.0.0.1",
+        "port": "3306",
+        "db": "smartrack",
+        "tz": "",
+        "charset": "UTF8MB4"
     }
 ]

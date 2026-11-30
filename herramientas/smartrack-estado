@@ -8,7 +8,7 @@ if [[ -r /etc/smartrack/config.env ]]; then
 fi
 
 echo "${B}Servicios${N}"
-for s in mosquitto nodered nginx smartrack-duckdns.timer certbot.timer; do
+for s in mosquitto mariadb nodered nginx fail2ban smartrack-duckdns.timer certbot.timer; do
   if systemctl list-unit-files "$s" "$s.service" 2>/dev/null | grep -q "^$s"; then
     if systemctl is-active --quiet "$s"; then echo "  ${V}●${N} $s activo"; else echo "  ${R}●${N} $s DETENIDO  ->  sudo journalctl -u ${s%.timer} -n 50"; fi
   fi
@@ -30,6 +30,15 @@ fi
 echo "  Puertos escuchando:"
 ss -tlnp 2>/dev/null | awk 'NR>1 {print "    " $4}' | grep -E ':(22|80|443|1883|1880|9001)$' | sort -u
 
+echo "${B}Base de datos (MariaDB · smartrack)${N}"
+if [[ $EUID -eq 0 ]] && command -v mariadb >/dev/null; then
+  mariadb -N -e "SELECT CONCAT('  lecturas: ', COUNT(*), ' (última: ', IFNULL(MAX(fecha),'-'), ')') FROM smartrack.lecturas;
+                 SELECT CONCAT('  eventos:  ', COUNT(*), ' (último: ', IFNULL(MAX(fecha),'-'), ')') FROM smartrack.eventos;" 2>/dev/null \
+    || echo "  ${R}✖${N} No se pudo consultar la base de datos"
+else
+  echo "  (ejecuta con sudo para ver los registros)"
+fi
+
 echo "${B}Datos del ESP32 (vía Node-RED)${N}"
 json="$(curl -fs -m 3 http://127.0.0.1:1880/api/estado 2>/dev/null)"
 if [[ -z "$json" ]]; then
@@ -37,6 +46,7 @@ if [[ -z "$json" ]]; then
 else
   echo "$json" | jq -r '
     "  Broker (Node-RED): " + (if .servidor.mqttConectado then "conectado" else "DESCONECTADO" end),
+    "  MariaDB (Node-RED): " + (if .bd.conectada then "conectada" else "DESCONECTADA" end) + (if .bd.error then " · error: " + .bd.error else "" end),
     "  ESP32: " + (.esp32.conexion // "nunca se conectó") + (if .esp32.enLinea then " (enviando datos)" else " (sin datos recientes)" end),
     "  Último mensaje: " + (if .esp32.ultimoMensaje then ((((.servidor.ts - .esp32.ultimoMensaje) / 1000) | floor | tostring) + " s atrás") else "-" end),
     "  Temp: " + ((.datos.temperatura // "-") | tostring) + " °C | Hum: " + ((.datos.humedad // "-") | tostring) + " % | Puerta: " + (.datos.puerta // "-") + " | Alarma: " + (.alarma.estado // "-")'

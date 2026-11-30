@@ -25,7 +25,7 @@ const char* WIFI_SSID = "TU_RED_WIFI";              // red 2.4 GHz
 const char* WIFI_PASSWORD = "TU_CLAVE_WIFI";
 const char* MQTT_HOST = "smartrack-grupo1.duckdns.org"; // = DOMINIO de config.env
 const uint16_t MQTT_PORT = 1883;
-const char* MQTT_USER = "fzeballos";                 // = MQTT_USUARIO de config.env
+const char* MQTT_USER = "esp32";                     // = MQTT_USUARIO (cuenta del dispositivo)
 const char* MQTT_PASSWORD = "CambiaEstaClave2026";   // = MQTT_CLAVE de config.env
 
 // ----------------- PINES -----------------

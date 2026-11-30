@@ -73,7 +73,7 @@ valor_previo() {
   ( . "$CONF_SISTEMA" && printf '%s' "${!1:-}" )
 }
 if [[ -f "$CONF_SISTEMA" && "$ARCHIVO_CONFIG" != "$CONF_SISTEMA" ]]; then
-  for v in NODERED_MQTT_CLAVE WEB_CLAVE NODERED_CLAVE MQTT_CLAVE CLAVES_GENERADAS; do
+  for v in NODERED_MQTT_CLAVE BD_NODERED_CLAVE WEB_CLAVE NODERED_CLAVE MQTT_CLAVE CLAVES_GENERADAS; do
     if [[ -z "${!v:-}" ]]; then printf -v "$v" '%s' "$(valor_previo "$v")"; fi
   done
 fi
@@ -85,7 +85,7 @@ USUARIOS_SO="$(echo "${USUARIOS_SO//,/ }" | xargs)"     # "a, b  c" -> "a b c"
 read -r -a LISTA_USUARIOS <<< "$USUARIOS_SO"
 : "${MQTT_USUARIO:=esp32}" "${MQTT_CLAVE:=}" "${MQTT_PERMITIR_ANONIMO:=no}"
 : "${WEB_USUARIO:=admin}" "${WEB_CLAVE:=}" "${NODERED_USUARIO:=admin}" "${NODERED_CLAVE:=}"
-: "${NODERED_MQTT_CLAVE:=}" "${ZONA_HORARIA:=America/Lima}" "${ACTUALIZAR_SO:=si}"
+: "${NODERED_MQTT_CLAVE:=}" "${BD_NODERED_CLAVE:=}" "${ZONA_HORARIA:=America/Lima}" "${ACTUALIZAR_SO:=si}"
 : "${FIREWALL_UFW:=si}" "${ACTUALIZAR_FLOWS:=no}"
 DOMINIO="${DOMINIO,,}"; DOMINIO="${DOMINIO#http://}"; DOMINIO="${DOMINIO#https://}"; DOMINIO="${DOMINIO%%/*}"
 if [[ "$DOMINIO" == "smartrack-grupo1.duckdns.org" && -z "$DUCKDNS_TOKEN" ]]; then
@@ -104,6 +104,7 @@ for v in WEB_CLAVE NODERED_CLAVE MQTT_CLAVE; do
 done
 CLAVES_GENERADAS="${CLAVES_GENERADAS% }"
 [[ -n "$NODERED_MQTT_CLAVE" ]] || NODERED_MQTT_CLAVE="$(clave_azar)"
+[[ -n "$BD_NODERED_CLAVE" ]]   || BD_NODERED_CLAVE="$(clave_azar)"
 
 re_usuario='^[a-z_][a-z0-9_-]{1,31}$'
 re_clave='^[A-Za-z0-9_.@#%+=:,-]{6,64}$'
@@ -132,7 +133,7 @@ guardar_config() {
     for v in DOMINIO DUCKDNS_TOKEN EMAIL_CERTBOT CERTBOT_STAGING CERTBOT_HSTS USUARIOS_SO \
              CLAVE_USUARIOS_SO SSH_CON_CLAVE \
              MQTT_USUARIO MQTT_CLAVE MQTT_PERMITIR_ANONIMO WEB_USUARIO WEB_CLAVE \
-             NODERED_USUARIO NODERED_CLAVE NODERED_MQTT_CLAVE ZONA_HORARIA \
+             NODERED_USUARIO NODERED_CLAVE NODERED_MQTT_CLAVE BD_NODERED_CLAVE ZONA_HORARIA \
              ACTUALIZAR_SO FIREWALL_UFW ACTUALIZAR_FLOWS CLAVES_GENERADAS; do
       printf '%s=%q\n' "$v" "${!v}"
     done
@@ -147,7 +148,7 @@ NR_HOME=/var/lib/nodered
 NR_DIR="$NR_HOME/.node-red"
 
 # =============================================================================
-paso "1/10  Sistema base: actualizaciones, herramientas y zona horaria"
+paso "1/11  Sistema base: actualizaciones, herramientas y zona horaria"
 nginx_sin_ipv6
 dpkg --configure -a          # termina instalaciones que quedaron a medias en un intento anterior
 apt-get "${APT_OPTS[@]}" update
@@ -155,12 +156,12 @@ if [[ "$ACTUALIZAR_SO" == "si" ]]; then
   apt-get "${APT_OPTS[@]}" upgrade
 fi
 apt_instalar sudo tree wget nmap net-tools htop nano vim curl git jq ca-certificates gnupg \
-             dnsutils openssl apache2-utils ufw cron logrotate
+             dnsutils openssl apache2-utils ufw cron logrotate iftop
 timedatectl set-timezone "$ZONA_HORARIA" 2>/dev/null || ln -sf "/usr/share/zoneinfo/$ZONA_HORARIA" /etc/localtime
 ok "Paquetes instalados. Zona horaria: $ZONA_HORARIA ($(date '+%F %T %Z'))"
 
 # =============================================================================
-paso "2/10  Administradores con sudo y SSH sin root"
+paso "2/11  Administradores con sudo y SSH sin root"
 tmp_sudo="$(mktemp)"
 echo "# SmartRack: administradores del servidor (guía: agregar usuario como root)" > "$tmp_sudo"
 for u in "${LISTA_USUARIOS[@]}"; do
@@ -212,7 +213,7 @@ if command -v sshd >/dev/null && sshd -t; then
 fi
 
 # =============================================================================
-paso "3/10  Firewall (ufw) y fail2ban"
+paso "3/11  Firewall (ufw) y fail2ban"
 if [[ "$FIREWALL_UFW" == "si" ]]; then
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
@@ -245,7 +246,7 @@ else
 fi
 
 # =============================================================================
-paso "4/10  Broker MQTT (Mosquitto)"
+paso "4/11  Broker MQTT (Mosquitto)"
 apt_instalar mosquitto mosquitto-clients
 install -d -m 755 /etc/mosquitto/conf.d
 anonimo=false; [[ "$MQTT_PERMITIR_ANONIMO" == "si" ]] && anonimo=true
@@ -270,16 +271,78 @@ mosquitto_passwd -b "$tmp_pw" nodered "$NODERED_MQTT_CLAVE"
 if [[ "$WEB_USUARIO" != "$MQTT_USUARIO" ]]; then
   mosquitto_passwd -b "$tmp_pw" "$WEB_USUARIO" "$WEB_CLAVE"
 fi
+USUARIOS_MQTT="$MQTT_USUARIO (ESP32), nodered, $WEB_USUARIO"
+if [[ -n "$CLAVE_USUARIOS_SO" ]]; then
+  for u in "${LISTA_USUARIOS[@]}"; do
+    if [[ "$u" == "$MQTT_USUARIO" ]]; then
+      aviso "'$u' es también la cuenta MQTT del ESP32: en MQTT conserva la clave del ESP32 (MQTT_CLAVE)."
+      aviso "Recomendado: usa una cuenta propia para el ESP32 (por ejemplo MQTT_USUARIO=\"esp32\")."
+      continue
+    fi
+    if [[ "$u" != "$WEB_USUARIO" ]]; then
+      mosquitto_passwd -b "$tmp_pw" "$u" "$CLAVE_USUARIOS_SO"
+      USUARIOS_MQTT+=", $u"
+    fi
+  done
+fi
 install -m 600 -o mosquitto -g mosquitto "$tmp_pw" /etc/mosquitto/passwd
 rm -f "$tmp_pw"
 systemctl enable mosquitto >/dev/null 2>&1
 systemctl restart mosquitto
 sleep 1
 systemctl is-active --quiet mosquitto || { journalctl -u mosquitto -n 20 --no-pager; error "Mosquitto no arrancó"; }
-ok "Mosquitto escuchando en 1883 (usuarios: $MQTT_USUARIO, nodered, $WEB_USUARIO)"
+ok "Mosquitto escuchando en 1883 (usuarios: $USUARIOS_MQTT)"
 
 # =============================================================================
-paso "5/10  Node.js $NODE_MAYOR"
+paso "5/11  Base de datos (MariaDB) y phpMyAdmin"
+apt_instalar mariadb-server mariadb-client
+systemctl enable mariadb >/dev/null 2>&1
+systemctl start mariadb
+# Equivalente a mysql_secure_installation de la guía: root solo por socket local,
+# sin usuarios anónimos ni base "test". MariaDB escucha solo en 127.0.0.1 (no se abre el 3306).
+mariadb <<'FIN_SQL'
+DROP USER IF EXISTS ''@'localhost';
+DROP USER IF EXISTS ''@'%';
+DROP DATABASE IF EXISTS test;
+FLUSH PRIVILEGES;
+FIN_SQL
+mariadb --default-character-set=utf8mb4 < "$DIR_REPO/basedatos/smartrack.sql"
+# Usuarios: nodered (solo lo que necesita) + cada administrador como superusuario de la BD
+{
+  echo "CREATE USER IF NOT EXISTS 'nodered'@'localhost' IDENTIFIED BY '$BD_NODERED_CLAVE';"
+  echo "ALTER USER 'nodered'@'localhost' IDENTIFIED BY '$BD_NODERED_CLAVE';"
+  echo "GRANT SELECT, INSERT ON smartrack.* TO 'nodered'@'localhost';"
+  if [[ -n "$CLAVE_USUARIOS_SO" ]]; then
+    for u in "${LISTA_USUARIOS[@]}"; do
+      echo "CREATE USER IF NOT EXISTS '$u'@'localhost' IDENTIFIED BY '$CLAVE_USUARIOS_SO';"
+      echo "ALTER USER '$u'@'localhost' IDENTIFIED BY '$CLAVE_USUARIOS_SO';"
+      echo "GRANT ALL PRIVILEGES ON *.* TO '$u'@'localhost' WITH GRANT OPTION;"
+    done
+  fi
+  echo "FLUSH PRIVILEGES;"
+} | mariadb
+ok "MariaDB: base 'smartrack' (tablas lecturas, eventos y vista resumen_por_hora)"
+[[ -n "$CLAVE_USUARIOS_SO" ]] && ok "Usuarios de la BD: ${USUARIOS_SO// /, } (todos los privilegios) y nodered (SELECT, INSERT)"
+
+# phpMyAdmin (paquete de Ubuntu: recibe actualizaciones de seguridad) con PHP-FPM, sin Apache
+echo "phpmyadmin phpmyadmin/dbconfig-install boolean false" | debconf-set-selections
+echo "phpmyadmin phpmyadmin/reconfigure-webserver multiselect" | debconf-set-selections
+apt_instalar php-fpm php-mysql php-mbstring php-zip php-gd php-curl php-xml php-bz2 phpmyadmin
+PHP_VERSION="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')"
+PHP_SOCKET="/run/php/php${PHP_VERSION}-fpm.sock"
+systemctl enable "php${PHP_VERSION}-fpm" >/dev/null 2>&1
+systemctl restart "php${PHP_VERSION}-fpm"
+cat > /etc/phpmyadmin/conf.d/smartrack.php <<'FIN_PMA'
+<?php
+// SmartRack: sin almacenamiento de configuración propio de phpMyAdmin (no hace falta)
+$cfg['PmaNoRelation_DisableWarning'] = true;
+$cfg['DefaultLang'] = 'es';
+$cfg['ShowDatabasesNavigationAsTree'] = false;
+FIN_PMA
+ok "phpMyAdmin $(dpkg-query -W -f='${Version}' phpmyadmin 2>/dev/null | sed 's/^[0-9]*://; s/+.*//') con PHP $PHP_VERSION (se publica en /phpmyadmin/)"
+
+# =============================================================================
+paso "6/11  Node.js $NODE_MAYOR"
 version_node() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
 if [[ "$(version_node)" -lt 22 ]]; then
   curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAYOR}.x" -o /tmp/nodesource_setup.sh
@@ -290,7 +353,7 @@ fi
 ok "Node.js $(node -v), npm $(npm -v)"
 
 # =============================================================================
-paso "6/10  Node-RED $NODERED_MAYOR (servicio systemd, en lugar de pm2)"
+paso "7/11  Node-RED $NODERED_MAYOR (servicio systemd, en lugar de pm2)"
 if ! command -v node-red >/dev/null || ! node-red --version 2>/dev/null | grep -q "Node-RED v${NODERED_MAYOR}\."; then
   npm install -g --unsafe-perm --no-audit --no-fund "node-red@${NODERED_MAYOR}"
 fi
@@ -340,16 +403,27 @@ elif [[ "$ACTUALIZAR_FLOWS" == "si" ]]; then
 else
   aviso "Se conservan tus flujos actuales (ACTUALIZAR_FLOWS=no)"
 fi
-# Credenciales del broker para el nodo MQTT (id fijo definido en flows.json)
-jq -n --arg u nodered --arg p "$NODERED_MQTT_CLAVE" \
-  '{"5a17c0de00000001": {user: $u, password: $p}}' > "$NR_DIR/flows_cred.json"
+# Credenciales del broker MQTT y de MariaDB (ids fijos definidos en flows.json)
+jq -n --arg u nodered --arg p "$NODERED_MQTT_CLAVE" --arg bp "$BD_NODERED_CLAVE" \
+  '{"5a17c0de00000001": {user: $u, password: $p},
+    "5a17c0de00000002": {user: "nodered", password: $bp}}' > "$NR_DIR/flows_cred.json"
+# Nodo para MariaDB/MySQL (node-red-node-mysql), instalado en la carpeta de Node-RED
+if [[ ! -f "$NR_DIR/package.json" ]]; then
+  echo '{"name":"smartrack-node-red","description":"Node-RED del SmartRack","version":"1.0.0","private":true,"dependencies":{}}' \
+    > "$NR_DIR/package.json"
+fi
+chown -R nodered:nodered "$NR_HOME"
+if [[ ! -d "$NR_DIR/node_modules/node-red-node-mysql" ]]; then
+  (cd "$NR_DIR" && sudo -u nodered HOME="$NR_HOME" npm install --save --no-audit --no-fund node-red-node-mysql@3)
+fi
+ok "Nodo node-red-node-mysql instalado"
 chown -R nodered:nodered "$NR_HOME"
 chmod 600 "$NR_DIR/settings.js" "$NR_DIR/flows_cred.json"
 
 cat > /etc/systemd/system/nodered.service <<EOF
 [Unit]
 Description=Node-RED (SmartRack)
-After=network-online.target mosquitto.service
+After=network-online.target mosquitto.service mariadb.service
 Wants=network-online.target
 
 [Service]
@@ -380,13 +454,13 @@ curl -fs -o /dev/null http://127.0.0.1:1880/api/estado || {
 ok "Node-RED activo en 127.0.0.1:1880 (editor en /admin, API en /api)"
 
 # =============================================================================
-paso "7/10  Dashboard web"
+paso "8/11  Dashboard web"
 install -d -m 755 /var/www/smartrack
 install -m 644 "$DIR_REPO/dashboard/index.html" /var/www/smartrack/index.html
 ok "Dashboard copiado a /var/www/smartrack"
 
 # =============================================================================
-paso "8/10  nginx (reverse proxy) + usuarios web (htpasswd)"
+paso "9/11  nginx (reverse proxy) + usuarios web (htpasswd)"
 if ! apt_instalar nginx; then
   [[ -f /proc/net/if_inet6 ]] && error "No se pudo instalar nginx"
   nginx_sin_ipv6
@@ -403,6 +477,15 @@ if [[ -f /etc/nginx/lista_passwd ]]; then
   htpasswd -b /etc/nginx/lista_passwd "$WEB_USUARIO" "$WEB_CLAVE"
 else
   htpasswd -c -b /etc/nginx/lista_passwd "$WEB_USUARIO" "$WEB_CLAVE"
+fi
+# Los administradores entran al dashboard (y a phpMyAdmin) con su propio usuario
+USUARIOS_WEB="$WEB_USUARIO"
+if [[ -n "$CLAVE_USUARIOS_SO" ]]; then
+  for u in "${LISTA_USUARIOS[@]}"; do
+    if [[ "$u" == "$WEB_USUARIO" ]]; then continue; fi
+    htpasswd -b /etc/nginx/lista_passwd "$u" "$CLAVE_USUARIOS_SO"
+    USUARIOS_WEB+=", $u"
+  done
 fi
 chown root:www-data /etc/nginx/lista_passwd; chmod 640 /etc/nginx/lista_passwd
 rm -f /etc/nginx/sites-enabled/default
@@ -480,6 +563,21 @@ server {
         proxy_read_timeout 3600s;
     }
 
+    # phpMyAdmin (base de datos). Doble protección: login de nginx + login de MariaDB
+    location = /phpmyadmin { return 301 /phpmyadmin/; }
+    location ^~ /phpmyadmin/ {
+        auth_basic "SmartRack - Acceso";
+        auth_basic_user_file /etc/nginx/lista_passwd;
+        alias /usr/share/phpmyadmin/;
+        index index.php;
+        location ~ ^/phpmyadmin/(setup|libraries|templates|vendor|sql)/ { deny all; }
+        location ~ \.php\$ {
+            include fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME \$request_filename;
+            fastcgi_pass unix:$PHP_SOCKET;
+        }
+    }
+
     # MQTT sobre WebSocket (MQTT Explorer, MQTTX web, apps móviles)
     location /mqtt {
         proxy_pass http://127.0.0.1:9001;
@@ -495,10 +593,11 @@ EOF
 nginx -t
 systemctl enable nginx >/dev/null 2>&1
 systemctl restart nginx
-ok "nginx activo: / (dashboard), /api/ (Node-RED), /admin/ (editor), /mqtt (WebSocket)"
+ok "nginx activo: / (dashboard), /api/ (Node-RED), /admin/ (editor), /phpmyadmin/, /mqtt (WebSocket)"
+ok "Usuarios del dashboard y phpMyAdmin: $USUARIOS_WEB"
 
 # =============================================================================
-paso "9/10  Herramientas smartrack-* y dominio dinámico"
+paso "10/11  Herramientas smartrack-* y dominio dinámico"
 for h in smartrack-ip-publica smartrack-duckdns smartrack-https smartrack-estado smartrack-simular; do
   install -m 755 "$DIR_REPO/herramientas/$h" "/usr/local/bin/$h"
 done
@@ -538,7 +637,7 @@ elif [[ -n "$DOMINIO" ]]; then
 fi
 
 # =============================================================================
-paso "10/10  HTTPS con Let's Encrypt"
+paso "11/11  HTTPS con Let's Encrypt"
 if [[ -n "$DOMINIO" ]]; then
   apt_instalar certbot python3-certbot-nginx
   if /usr/local/bin/smartrack-https; then
@@ -573,8 +672,10 @@ ${VERDE}${NEGRITA}==============================================================
   Editor Node-RED ... $ESQ://$HOST/admin/     usuario: $NODERED_USUARIO   clave: $(mostrar_clave NODERED_CLAVE)${LINEA_EDITOR_EXTRA}
   MQTT (ESP32) ...... $HOST : 1883             usuario: $MQTT_USUARIO   clave: $(mostrar_clave MQTT_CLAVE)
   MQTT WebSocket .... ${ESQ/http/ws}://$HOST/mqtt   (usuario/clave del dashboard)
+  phpMyAdmin ........ $ESQ://$HOST/phpmyadmin/   (administradores con su contraseña; base "smartrack")
   SSH ............... ssh ${LISTA_USUARIOS[0]}@$HOST   (o con llave: ssh -i labsuser.pem ${LISTA_USUARIOS[0]}@$HOST)
-  Administradores ... ${USUARIOS_SO// /, }   (sudo · root bloqueado)
+  Administradores ... ${USUARIOS_SO// /, }
+                      con la misma contraseña en: SSH/sudo, dashboard, Node-RED, MQTT y MariaDB
 
   En el ESP32:  MQTT_HOST = "$HOST";  MQTT_USER / MQTT_PASSWORD = los de MQTT arriba
   Comandos útiles:  smartrack-estado  |  sudo smartrack-simular  |  sudo smartrack-https
